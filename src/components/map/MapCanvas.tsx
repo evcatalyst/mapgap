@@ -1,6 +1,8 @@
 import { useEffect, type ReactNode } from "react";
-import { MapContainer, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { MapContainer, useMap, useMapEvents } from "react-leaflet";
 import L, { type LeafletMouseEvent } from "leaflet";
+import "maplibre-gl/dist/maplibre-gl.css";
+import "@maplibre/maplibre-gl-leaflet";
 import toast from "react-hot-toast";
 import { DEFAULT_CENTER, DEFAULT_ZOOM } from "../../constants";
 import { reverseGeocode } from "../../lib/api";
@@ -16,8 +18,47 @@ import { RasterIsochroneLayer } from "./RasterIsochroneLayer";
 import { TimeRingLegend } from "./TimeRingLegend";
 import type { MapBounds, MapPoint } from "../../types";
 
-const LIGHT_TILE_URL = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
-const DARK_TILE_URL = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
+// OpenFreeMap vector styles (https://openfreemap.org). OpenFreeMap has no dark style, so dark mode uses
+// the lighter "positron" style for now; a self-hosted dark style is a follow-up.
+const LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
+const OPENFREEMAP_ATTRIBUTION =
+  '<a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>';
+
+type MaplibreLeafletFactory = (options: Record<string, unknown>) => L.Layer;
+
+/** OpenFreeMap basemap drawn by maplibre-gl-leaflet; markers and overlays stay Leaflet. */
+function OpenFreeMapLayer({ styleUrl }: { styleUrl: string }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const factory = (L as unknown as { maplibreGL?: MaplibreLeafletFactory }).maplibreGL;
+    const attributionControl = map.attributionControl;
+    attributionControl?.addAttribution(OPENFREEMAP_ATTRIBUTION);
+    let layer: L.Layer | null = null;
+    try {
+      if (!factory) throw new Error("maplibre-gl-leaflet did not register");
+      if (map.options.maxZoom === undefined) map.setMaxZoom(19);
+      // preserveDrawingBuffer keeps the html-to-image map capture (#mapiso-capture) working.
+      layer = factory({
+        style: styleUrl,
+        attributionControl: false,
+        interactive: false,
+        preserveDrawingBuffer: true,
+      });
+      layer.addTo(map);
+    } catch (error) {
+      attributionControl?.removeAttribution(OPENFREEMAP_ATTRIBUTION);
+      debugError("OpenFreeMap basemap failed to load", error);
+    }
+    return () => {
+      if (layer) map.removeLayer(layer);
+      attributionControl?.removeAttribution(OPENFREEMAP_ATTRIBUTION);
+    };
+  }, [map, styleUrl]);
+
+  return null;
+}
 
 type MapCanvasProps = {
   allowPointCreate?: boolean;
@@ -214,11 +255,7 @@ export function MapCanvas({
   const showPoints = settings.viewMode === "all" || settings.viewMode === "points";
   const showIsochrones = settings.viewMode === "all" || settings.viewMode === "isochrones";
   const showIsochroneData = showIsochroneLayers && showIsochrones;
-  const tileUrl = theme === "dark" ? DARK_TILE_URL : LIGHT_TILE_URL;
-  const attribution =
-    theme === "dark"
-      ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-      : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  const basemapStyleUrl = theme === "dark" ? DARK_STYLE_URL : LIGHT_STYLE_URL;
 
   debugLog("Map render", {
     points: points.length,
@@ -251,7 +288,7 @@ export function MapCanvas({
         className="h-full w-full"
         aria-label={`Map centered on ${regionLabel}`}
       >
-        <TileLayer key={theme} attribution={attribution} url={tileUrl} />
+        <OpenFreeMapLayer key={theme} styleUrl={basemapStyleUrl} />
         <MapEvents enabled={allowPointCreate} />
         <ViewportBoundsSync />
         <ResizeOnChange sidebarOpen={sidebarOpen} layoutMode={settings.layoutMode} />
